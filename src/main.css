@@ -530,6 +530,38 @@ body.tab-dragging {
     border-color: #4CAF50;
 }
 
+/* 2004 / 2005 server toggle (world switcher, hiscores). Gold rather than the
+   Free/Members green, so the two rows of toggles read as different choices. */
+.era-btn.active {
+    background: linear-gradient(135deg, #c8941c 0%, #8b6914 100%);
+    border-color: #f0e68c;
+    color: #fff;
+}
+
+.era-note {
+    margin: 0 12px 6px;
+    padding: 6px 8px;
+    font-size: 12px;
+    line-height: 1.35;
+    color: #f0e68c;
+    background: rgba(139, 105, 20, 0.18);
+    border-left: 3px solid #c8941c;
+    border-radius: 3px;
+}
+
+.world-item.offline {
+    cursor: default;
+    opacity: 0.45;
+    filter: grayscale(0.6);
+}
+
+.world-item.offline:hover,
+.world-item.offline:active {
+    border: 2px outset #8b6914;
+    background-color: transparent;
+    transform: none;
+}
+
 .high-detail-selector {
     padding: 8px 12px;
     display: flex;

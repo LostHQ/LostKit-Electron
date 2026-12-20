@@ -176,12 +176,109 @@ ipcMain.on('updater-manual-download', () => {
   }
 });
 
-const settingsPath = path.join(process.env.APPDATA || process.env.HOME || '.', '.lostkit-settings.json');
+// ── Eras (2004 / 2005) ──────────────────────────────────────────────────────
+// Lost City runs two servers with the same accounts: 2004 and 2005. They differ
+// in how a world is addressed and where the hiscores live. Everything that
+// depends on which server you play reads it from here.
+const ERAS = {
+  '2004': {
+    id: '2004',
+    origin: 'https://2004.lostcity.rs',
+    worldUrl: (n, hd) => `https://w${n}-2004.lostcity.rs/rs2.cgi?plugin=0&world=${n}&lowmem=${hd ? 0 : 1}`
+  },
+  '2005': {
+    id: '2005',
+    origin: 'https://2005.lostcity.rs',
+    // Same shape as 2004. The site's own /client?world=N page is the website
+    // with this page in an iframe: loading it would show the site around the
+    // game, and the canvas would not follow LostKit's window size.
+    worldUrl: (n, hd) => `https://w${n}-2005.lostcity.rs/rs2.cgi?plugin=0&world=${n}&lowmem=${hd ? 0 : 1}`
+  }
+};
+const ERA_IDS = Object.keys(ERAS);
+const DEFAULT_ERA = '2005';
+
+// Which server a game URL belongs to, or null if it isn't a Lost City world.
+function eraOfUrl(url) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (host === '2005.lostcity.rs' || /^w\d+-2005\.lostcity\.rs$/.test(host)) return '2005';
+    if (host === '2004.lostcity.rs' || /^w\d+-2004\.lostcity\.rs$/.test(host)) return '2004';
+  } catch (e) {}
+  return null;
+}
+
+// Tab/title label for a world, e.g. "W2 HD · 2005".
+function worldTitle(era, n, hd) { return `W${n} ${hd ? 'HD' : 'LD'} · ${era}`; }
+
+// Older versions saved titles without the era ("W2 HD"); add it so the tab and
+// window title always say which server you are on.
+function withEraLabel(title, url) {
+  const era = eraOfUrl(url);
+  // "Â·" is "·" decoded as Latin-1, as an early build of the world switcher
+  // sent it; mend titles saved that way.
+  const t = String(title || 'World').replace(/\u00C2\u00B7/g, '\u00B7');
+  return era && !/·\s*200[45]\s*$/.test(t) ? `${t} · ${era}` : t;
+}
+
+// A 2005 world saved as the website's /client?world=N page becomes the game
+// page itself. Anything else is returned unchanged.
+function directWorldUrl(url) {
+  try {
+    const u = new URL(url);
+    if (u.hostname.toLowerCase() !== '2005.lostcity.rs' || u.pathname !== '/client') return url;
+    const n = parseInt(u.searchParams.get('world'), 10);
+    if (!n) return url;
+    return ERAS['2005'].worldUrl(n, u.searchParams.get('detail') !== 'low');
+  } catch (e) { return url; }
+}
+
+function defaultWorldFor(era) {
+  return { url: ERAS[era].worldUrl(2, true), title: worldTitle(era, 2, true) };
+}
+
+// ── Second window ("play both at once") ─────────────────────────────────────
+// Playing the other server alongside this one starts a second copy of LostKit
+// locked to that server: its own window, tools panel, tabs and AFK timer. Two
+// copies must not share a browser profile (Chromium locks it) or race on one
+// settings file, so the second copy gets its own of each. Shared preferences
+// still come from the main settings file on every launch; see loadSettings().
+const cliArg = (name) => {
+  const hit = process.argv.find(a => a.startsWith(`--${name}=`));
+  return hit ? hit.slice(name.length + 3) : null;
+};
+const IS_SECOND_WINDOW = process.argv.includes('--lostkit-second');
+const CLI_ERA = ERA_IDS.includes(cliArg('era')) ? cliArg('era') : null;
+const CLI_WORLD_URL = (() => { const u = cliArg('world'); return u && eraOfUrl(u) ? u : null; })();  // made direct in startupWorld()
+
+const settingsDir = process.env.APPDATA || process.env.HOME || '.';
+const mainSettingsPath = path.join(settingsDir, '.lostkit-settings.json');
+const settingsPath = IS_SECOND_WINDOW ? path.join(settingsDir, '.lostkit-settings-second.json') : mainSettingsPath;
+// What the second window keeps for itself; everything else is read from the
+// main window's settings each time it opens.
+const SECOND_WINDOW_OWN_KEYS = ['mainWindow', 'lastWorld', 'lastWorlds', 'zoomFactor', 'tabZoom', 'chatHeight',
+  'chatVisible', 'navPanelMode', 'navPanelCollapsed', 'openTabs', 'activeTab', 'splitView', 'splitRatio'];
+
+if (IS_SECOND_WINDOW) {
+  try { app.setPath('userData', app.getPath('userData') + '-second'); } catch (e) {}
+  // One second window at a time. Asking for another while it runs brings the
+  // running one forward instead (see the second-instance handler).
+  // `--lostkit-quit` is the main window asking a running second window to
+  // close (see closeSecondWindowForUpdate). With no second window running it
+  // gets the lock itself, and there is nothing to do but leave.
+  if (!app.requestSingleInstanceLock()) app.exit(0);
+  else if (process.argv.includes('--lostkit-quit')) app.exit(0);
+}
 let appSettings = {
   mainWindow: { width: 1100, height: 920, x: null, y: null },
   zoomFactor: 1, tabZoom: {}, externalZoom: {}, chatZoom: 1,
   chatHeight: 300, chatVisible: true,
+  // The world currently loaded (kept for older versions), and the last world
+  // played on each server.
   lastWorld: { url: 'https://w2-2004.lostcity.rs/rs2.cgi?plugin=0&world=2&lowmem=0', title: 'W2 HD' },
+  lastWorlds: {},
+  // Which server to load at launch: '2005', '2004' or 'last' (last played).
+  startupEra: DEFAULT_ERA,
   soundManagerWindow: { width: 450, height: 500 }, notesWindow: { width: 500, height: 600 },
   screenshotFolder: '', screenshotKeybind: '',
   screenshotSoundEnabled: true, screenshotSoundVolume: 80, screenshotCustomSoundPath: '',
@@ -200,11 +297,36 @@ let appSettings = {
   marketWatches: [], marketNotifyEnabled: true, marketPollIntervalMs: 300000
 };
 
+// The second window's settings: shared preferences from the main window's file,
+// then its own window, world and layout from its own file. Before it has a file
+// of its own it opens beside the main window, with no tool tabs.
+function readSecondWindowSettings() {
+  const defaults = appSettings;
+  let shared = {}, own = {};
+  if (fs.existsSync(mainSettingsPath)) shared = JSON.parse(fs.readFileSync(mainSettingsPath, 'utf8'));
+  if (fs.existsSync(settingsPath)) own = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  // Until the second window has saved a value of its own, it copies the main
+  // window's layout (chat, zoom, panel mode), but not what is open in it: the
+  // tool tabs and the split start empty, and the world comes from the request.
+  const START_FRESH = new Set(['openTabs', 'activeTab', 'splitView', 'lastWorld']);
+  const merged = { ...shared };
+  for (const key of SECOND_WINDOW_OWN_KEYS) {
+    if (key in own) merged[key] = own[key];
+    else if (!START_FRESH.has(key) && key in shared) merged[key] = shared[key];
+    else if (key in defaults) merged[key] = defaults[key];
+    else delete merged[key];
+  }
+  if (!('mainWindow' in own) && shared.mainWindow) {
+    const m = shared.mainWindow;
+    merged.mainWindow = { ...m, x: m.x != null ? m.x + 40 : null, y: m.y != null ? m.y + 40 : null };
+  }
+  return merged;
+}
+
 function loadSettings() {
   try {
-    if (fs.existsSync(settingsPath)) {
-      const data = fs.readFileSync(settingsPath, 'utf8');
-      const loaded = JSON.parse(data);
+    if (IS_SECOND_WINDOW || fs.existsSync(settingsPath)) {
+      const loaded = IS_SECOND_WINDOW ? readSecondWindowSettings() : JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
       appSettings = { ...appSettings, ...loaded };
       if (appSettings.zoomFactor) appSettings.zoomFactor = snapToZoomStep(appSettings.zoomFactor);
       if (appSettings.chatZoom) appSettings.chatZoom = snapToZoomStep(appSettings.chatZoom);
@@ -979,6 +1101,35 @@ function installAppMenu() {
   ].concat(process.platform === 'darwin' ? [{ role: 'windowMenu' }] : []))));
 }
 
+// A saved window position can point at a monitor that is no longer connected,
+// which opens the window off screen with no way to drag it back. Keep the saved
+// position only if enough of the window's top strip (where the title bar is)
+// lands on a display connected now; otherwise drop x/y so Electron centres it
+// on the primary display. The size is also capped to fit the work area.
+function visibleWindowBounds(saved, defaultWidth, defaultHeight) {
+  const { screen } = require('electron');
+  let width = saved.width || defaultWidth;
+  let height = saved.height || defaultHeight;
+  let x = saved.x, y = saved.y;
+  if (x != null && y != null) {
+    const MIN_VISIBLE = 100;   // px of title bar that must be on screen to grab it
+    const onScreen = screen.getAllDisplays().some(({ workArea: a }) => {
+      const overlapX = Math.min(x + width, a.x + a.width) - Math.max(x, a.x);
+      return overlapX >= MIN_VISIBLE && y >= a.y - 10 && y < a.y + a.height - 40;
+    });
+    if (!onScreen) {
+      log.info('Saved window position is off screen, centring the window');
+      x = undefined; y = undefined;
+    }
+  }
+  const area = screen.getPrimaryDisplay().workArea;
+  if (x == null || y == null) {
+    width = Math.min(width, area.width);
+    height = Math.min(height, area.height);
+  }
+  return { width, height, x, y };
+}
+
 function applyWindowIcon(win, iconPath) {
   const full = resolveAssetIcon(iconPath);
   if (!full || !win || win.isDestroyed()) return;
@@ -1204,11 +1355,146 @@ function getScreenshotFolder() {
   return folder;
 }
 
-if (appSettings.lastWorld && appSettings.lastWorld.url) {
-  tabs[0].url = appSettings.lastWorld.url;
-  tabs[0].title = appSettings.lastWorld.title || 'World';
+// ── Which world to load at launch ───────────────────────────────────────────
+// Each server remembers its own last world. Settings from before 2005 support
+// only have lastWorld: file it under the server it belongs to.
+if (!appSettings.lastWorlds || typeof appSettings.lastWorlds !== 'object') appSettings.lastWorlds = {};
+{
+  const lw = appSettings.lastWorld;
+  const lwEra = lw && lw.url ? eraOfUrl(lw.url) : null;
+  if (lwEra && !appSettings.lastWorlds[lwEra]) appSettings.lastWorlds[lwEra] = { url: lw.url, title: withEraLabel(lw.title, lw.url) };
+  for (const era of ERA_IDS) {
+    const w = appSettings.lastWorlds[era];
+    if (!w || eraOfUrl(w.url) !== era) { delete appSettings.lastWorlds[era]; continue; }
+    w.url = directWorldUrl(w.url);
+    w.title = withEraLabel(w.title, w.url);
+  }
+  if (lw && lw.url) lw.url = directWorldUrl(lw.url);
+  if (!['2004', '2005', 'last'].includes(appSettings.startupEra)) appSettings.startupEra = DEFAULT_ERA;
+}
+
+function startupWorld() {
+  if (CLI_WORLD_URL) {
+    const url = directWorldUrl(CLI_WORLD_URL);
+    const saved = appSettings.lastWorlds[eraOfUrl(url)];
+    return saved && saved.url === url ? saved : { url, title: withEraLabel(cliArg('title') || 'World', url) };
+  }
+  let era = CLI_ERA;
+  if (!era) {
+    era = appSettings.startupEra;
+    if (era === 'last') era = (appSettings.lastWorld && eraOfUrl(appSettings.lastWorld.url)) || DEFAULT_ERA;
+  }
+  return appSettings.lastWorlds[era] || defaultWorldFor(era);
+}
+
+{
+  const w = startupWorld();
+  tabs[0].url = w.url;
+  tabs[0].title = w.title;
   tabByUrl.clear();
   tabByUrl.set(tabs[0].url, 'main');
+  // What loads is what was last played, for "The server I played last".
+  appSettings.lastWorld = { url: w.url, title: w.title };
+  appSettings.lastWorlds[eraOfUrl(w.url)] = { url: w.url, title: w.title };
+}
+
+// The server the game view is on right now.
+function currentEra() {
+  const gameTab = tabs.find(t => t.id === 'main');
+  return (gameTab && eraOfUrl(gameTab.url)) || DEFAULT_ERA;
+}
+function otherEra(era) { return era === '2005' ? '2004' : '2005'; }
+
+// Tells every LostKit page which server the game view is on, so the world
+// switcher, hiscores and compare window follow along.
+function broadcastEra() {
+  const info = { era: currentEra(), secondWindow: IS_SECOND_WINDOW };
+  const targets = BrowserWindow.getAllWindows().map(w => w.webContents);
+  if (navView && navView.webContents) targets.push(navView.webContents);
+  for (const wc of targets) { try { if (!wc.isDestroyed()) wc.send('game-era-changed', info); } catch (e) {} }
+  refreshLatency();
+}
+
+// ── 2005 world list ─────────────────────────────────────────────────────────
+// 2004 has a JSON world list on losthq.rs; 2005 has none yet, so read the
+// official server list page. Its world numbers and locations match 2004's, so
+// if the page can't be read the fixed list below still lets you pick a world,
+// just without player counts.
+const WORLDS_2005_FALLBACK = [
+  { world: '1', location: 'US (East)', p2p: false },
+  { world: '2', location: 'US (East)', p2p: true },
+  { world: '3', location: 'Finland', p2p: true },
+  { world: '5', location: 'Australia', p2p: true },
+  { world: '7', location: 'Singapore', p2p: true }
+];
+let worlds2005Cache = null;   // { at, list }
+
+function parse2005ServerList(html) {
+  const membersAt = html.search(/Members Worlds/i);
+  const locations = [...html.matchAll(/gamewin\/[a-z]+\.svg[^>]*>\s*([^<]+?)\s*<\/td>/gi)]
+    .map(m => ({ at: m.index, name: m[1].replace(/&nbsp;/g, ' ').trim() }));
+  const rows = [...html.matchAll(/<td[^>]*>\s*(?:<a [^>]*href="\/client\?world=(\d+)[^"]*"[^>]*>)?\s*World\s+(\d+)\s*(?:<\/a>)?\s*<\/td>\s*<td[^>]*>\s*([^<]*?)\s*<\/td>/gi)];
+  return rows.map(m => {
+    const at = m.index;
+    const loc = locations.filter(l => l.at < at).pop();
+    const status = m[3];
+    const count = /(\d+)\s*players?/i.exec(status);
+    return {
+      world: m[2],
+      location: loc ? loc.name : '',
+      p2p: membersAt !== -1 && at > membersAt,
+      count: count ? parseInt(count[1], 10) : 0,
+      offline: !m[1] || /offline/i.test(status)
+    };
+  });
+}
+
+async function get2005Worlds() {
+  if (worlds2005Cache && Date.now() - worlds2005Cache.at < 15000) return worlds2005Cache.list;
+  let list = null, live = false;
+  try {
+    const { net } = require('electron');
+    const res = await net.fetch(`${ERAS['2005'].origin}/serverlist?hires.x=100&hires.y=77&method=0`);
+    if (res.ok) {
+      const parsed = parse2005ServerList(await res.text());
+      if (parsed.length) { list = parsed; live = true; }
+    } else log.warn('2005 server list answered', res.status);
+  } catch (e) { log.warn('Could not read 2005 server list:', e.message); }
+  if (!list) list = WORLDS_2005_FALLBACK.map(w => ({ ...w, count: null, offline: false }));
+  list = list.map(w => ({
+    ...w,
+    hd: ERAS['2005'].worldUrl(w.world, true),
+    ld: ERAS['2005'].worldUrl(w.world, false)
+  }));
+  if (live) worlds2005Cache = { at: Date.now(), list };
+  return list;
+}
+
+// Starts the second window, locked to one server and opening on `world`.
+function openSecondWindow(world) {
+  const { spawn } = require('child_process');
+  const args = app.isPackaged ? [] : [app.getAppPath()];
+  args.push('--lostkit-second', `--era=${eraOfUrl(world.url)}`, `--world=${world.url}`, `--title=${world.title}`);
+  try {
+    const child = spawn(process.execPath, args, { detached: true, stdio: 'ignore' });
+    child.unref();
+    log.info('Opened second window for', world.url);
+  } catch (e) { log.error('Could not open second window:', e); }
+}
+
+// An update installs when the main window quits, and the installer replaces
+// LostKit's files. A second window still running would be in the way, so ask it
+// to close first: a short-lived copy started with --lostkit-quit reaches it
+// through the single-instance lock, and it quits normally, saving its settings.
+function closeSecondWindowForUpdate() {
+  if (IS_SECOND_WINDOW) return;
+  try {
+    const { spawnSync } = require('child_process');
+    const args = app.isPackaged ? [] : [app.getAppPath()];
+    args.push('--lostkit-second', '--lostkit-quit');
+    spawnSync(process.execPath, args, { stdio: 'ignore', timeout: 8000, windowsHide: true });
+    log.info('Asked the second window to close before the update installs');
+  } catch (e) { log.warn('Could not ask the second window to close:', e.message); }
 }
 
 let windowManagerReflowTimers = [];
@@ -1489,8 +1775,12 @@ function initDefaultPackagedSoundPath() {
 
 app.whenReady().then(() => {
   initDefaultPackagedSoundPath();
-  startCreatorPolling(); // background polling for creators
-  startMarketPolling();  // background polling for watched market items
+  // Background jobs run in the main window only: a second window running them
+  // too would raise every notification twice and double the load on the sites.
+  if (!IS_SECOND_WINDOW) {
+    startCreatorPolling(); // background polling for creators
+    startMarketPolling();  // background polling for watched market items
+  }
 
   if (typeof appSettings.navPanelMode === 'string') {
     navPanelDesiredMode = appSettings.navPanelMode;
@@ -1591,9 +1881,9 @@ app.whenReady().then(() => {
     if (navView && !navView.webContents.isDestroyed()) navView.webContents.send('nav-panel-mode', navPanelMode);
   });
 
-  const savedBounds = appSettings.mainWindow || {};
+  const savedBounds = visibleWindowBounds(appSettings.mainWindow || {}, 1100, 920);
   mainWindow = new BrowserWindow({
-    width: savedBounds.width || 1100, height: savedBounds.height || 920,
+    width: savedBounds.width, height: savedBounds.height,
     x: savedBounds.x != null ? savedBounds.x : undefined,
     y: savedBounds.y != null ? savedBounds.y : undefined,
     autoHideMenuBar: true,
@@ -1605,7 +1895,7 @@ app.whenReady().then(() => {
   applyAlwaysOnTop(mainWindow);
   mainWindow.webContents.on('did-finish-load', () => {
     applyFontToView(mainWindow.webContents, false);
-    setupAutoUpdater();
+    if (!IS_SECOND_WINDOW) setupAutoUpdater();
     mainWindow.webContents.send('nav-panel-collapsed', navPanelCollapsed);
     mainWindow.webContents.send('chat-toggled', chatVisible, chatHeightValue);
     if (navView && !navView.webContents.isDestroyed()) {
@@ -1713,7 +2003,8 @@ ipcMain.on('save-screenshot', (event, dataUrl) => {
       else { log.warn('Failed to register screenshot keybind:', accelerator); }
     } catch (e) { log.error('Error registering screenshot keybind:', e); }
   }
-  if (appSettings.screenshotKeybind) registerScreenshotKeybind(appSettings.screenshotKeybind);
+  // Windows lets one app own a global hotkey; the main window keeps it.
+  if (appSettings.screenshotKeybind && !IS_SECOND_WINDOW) registerScreenshotKeybind(appSettings.screenshotKeybind);
   ipcMain.on('set-screenshot-keybind', (event, accelerator) => { appSettings.screenshotKeybind = accelerator || ''; saveSettings(); registerScreenshotKeybind(accelerator); });
   ipcMain.handle('get-screenshot-keybind', () => appSettings.screenshotKeybind || '');
 
@@ -3411,29 +3702,32 @@ ipcMain.on('save-screenshot', (event, dataUrl) => {
 
   const wait = (ms) => new Promise(r => setTimeout(r, ms));
 
-  async function fetchHiscores(player) {
+  // Both servers have the same hiscores API, each on its own site.
+  async function fetchHiscores(player, era) {
     const gap = HISCORES_GAP - (Date.now() - hiscoresLastFetch);
     if (gap > 0) await wait(gap);
     hiscoresLastFetch = Date.now();
     return fetch(
-      `https://2004.lostcity.rs/api/hiscores/player/${encodeURIComponent(player)}`,
+      `${ERAS[era].origin}/api/hiscores/player/${encodeURIComponent(player)}`,
       { headers: { 'User-Agent': MARKET_UA, 'Accept': 'application/json' } }
     );
   }
 
-  ipcMain.handle('hiscores-lookup', async (event, name) => {
+  ipcMain.handle('hiscores-lookup', async (event, name, eraArg) => {
     const player = (name || '').trim();
     if (!player) return { ok: false, error: 'empty' };
+    // No server given (an older caller): use the one being played.
+    const era = ERA_IDS.includes(eraArg) ? eraArg : currentEra();
 
-    const key = player.toLowerCase();
+    const key = era + ':' + player.toLowerCase();
     const hit = hiscoresCache.get(key);
     if (hit && Date.now() - hit.at < HISCORES_TTL) return hit.result;
 
     try {
-      let res = await fetchHiscores(player);
+      let res = await fetchHiscores(player, era);
       if (res.status === 429) {
         await wait(HISCORES_RETRY_WAIT);
-        res = await fetchHiscores(player);
+        res = await fetchHiscores(player, era);
       }
       if (res.status === 429) return { ok: false, error: 'ratelimited' };
       if (!res.ok) return { ok: false, error: 'notfound' };
@@ -3441,7 +3735,7 @@ ipcMain.on('save-screenshot', (event, dataUrl) => {
       if (!Array.isArray(stats) || !stats.length) return { ok: false, error: 'notfound' };
       // Only successes are cached: a miss or a rate limit should be retried,
       // not remembered for a minute.
-      const result = { ok: true, name: player, stats };
+      const result = { ok: true, name: player, era, stats };
       hiscoresCache.set(key, { at: Date.now(), result });
       return result;
     } catch (e) {
@@ -4124,16 +4418,67 @@ ipcMain.on('save-screenshot', (event, dataUrl) => {
       navView.webContents.send('update-nav-visibility', hiddenIds);
   });
 
+  // ── 2004 / 2005 ───────────────────────────────────────────────────────────
+  ipcMain.handle('get-game-era', () => ({ era: currentEra(), secondWindow: IS_SECOND_WINDOW }));
+  ipcMain.handle('get-2005-worlds', () => get2005Worlds());
+  ipcMain.handle('get-startup-era', () => appSettings.startupEra);
+  ipcMain.on('set-startup-era', (event, era) => {
+    if (!['2004', '2005', 'last'].includes(era)) return;
+    appSettings.startupEra = era; saveSettingsDebounced();
+  });
+  // Opens the other server in a second window, on its last played world.
+  ipcMain.on('open-other-era-window', () => {
+    if (IS_SECOND_WINDOW) return;
+    const era = otherEra(currentEra());
+    openSecondWindow(appSettings.lastWorlds[era] || defaultWorldFor(era));
+  });
+  if (IS_SECOND_WINDOW) {
+    app.on('second-instance', (event, argv) => {
+      if (argv.includes('--lostkit-quit')) { app.quit(); return; }
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    });
+  }
+
   // Always targets the game view. Acting on the active tab meant a world could
   // load into a tool, which the split view made easy to hit.
   ipcMain.on('select-world', (event, url, title) => {
     const gameTab = tabs.find(t => t.id === 'main');
-    if (!gameTab || gameTab.url === url) return;
-    const choice = dialog.showMessageBoxSync(mainWindow, {
-      type: 'warning', buttons: ['Cancel', 'Continue'], defaultId: 1,
-      title: 'Switch World', message: 'Make sure you are logged out before switching worlds!'
-    });
-    if (choice !== 1) return;
+    const era = eraOfUrl(url);
+    if (!gameTab || !era || gameTab.url === url) return;
+    title = withEraLabel(title, url);
+
+    // Same server: the usual reminder. Other server: this window can switch
+    // over, or the other server can open in a window of its own so both run.
+    const fromEra = currentEra();
+    if (era === fromEra) {
+      const choice = dialog.showMessageBoxSync(mainWindow, {
+        type: 'warning', buttons: ['Cancel', 'Continue'], defaultId: 1, cancelId: 0,
+        title: 'Switch World', message: 'Make sure you are logged out before switching worlds!'
+      });
+      if (choice !== 1) return;
+    } else {
+      const buttons = IS_SECOND_WINDOW
+        ? ['Cancel', `Switch to ${era}`]
+        : ['Cancel', `Switch to ${era}`, `Open ${era} in new window`];
+      const choice = dialog.showMessageBoxSync(mainWindow, {
+        type: 'question', buttons, defaultId: IS_SECOND_WINDOW ? 1 : 2, cancelId: 0, noLink: true,
+        title: `Play ${era}`,
+        message: `This window is playing ${fromEra}. Open ${title.replace(/\s*·.*$/, '')} on ${era}?`,
+        detail: IS_SECOND_WINDOW
+          ? `Switching replaces the ${fromEra} game in this window - log out first.`
+          : `Switch to ${era}: replaces the ${fromEra} game in this window - log out first.\n` +
+            `Open ${era} in new window: keeps ${fromEra} running here and plays ${era} in a second LostKit window.`
+      });
+      if (choice === 0) return;
+      if (choice === 2) {
+        appSettings.lastWorlds[era] = { url, title }; saveSettingsDebounced();
+        openSecondWindow({ url, title });
+        ipcMain.emit('switch-nav-view', null, 'nav');
+        return;
+      }
+    }
 
     tabByUrl.delete(gameTab.url);
     gameTab.url = url; gameTab.title = title; tabByUrl.set(url, 'main');
@@ -4143,8 +4488,11 @@ ipcMain.on('save-screenshot', (event, dataUrl) => {
       // Clear navigation history so back/forward buttons/gestures lead nowhere
       const wc = cv.view.webContents; if (wc.navigationHistory?.clear) wc.navigationHistory.clear(); else wc.clearHistory();
     }
-    appSettings.lastWorld = { url, title }; saveSettingsDebounced();
+    appSettings.lastWorld = { url, title };
+    appSettings.lastWorlds[era] = { url, title };
+    saveSettingsDebounced();
     mainWindow.webContents.send('update-tab-title', 'main', title);
+    if (era !== fromEra) broadcastEra();
     persistTabs();
     ipcMain.emit('switch-nav-view', null, 'nav');
     refreshLatency();
@@ -4362,6 +4710,7 @@ app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(
 
 app.on('will-quit', () => {
   flushSettings();
+  if (updateDownloaded) closeSecondWindowForUpdate();
   BrowserWindow.getAllWindows().forEach(win => {
     try { if (!win.isDestroyed()) win.destroy(); } catch (e) {}
   });

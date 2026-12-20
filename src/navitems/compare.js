@@ -29,6 +29,7 @@ const SKILL_ORDER = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 
 const $ = (id) => document.getElementById(id);
 
 let mode = 'levels';
+let eraPrefilled = false;   // the hiscores panel passed its server along
 let current = null;   // { a: {name, byType}, b: {name, byType} }
 
 const ERRORS = {
@@ -62,15 +63,19 @@ async function compare() {
     $('summary').innerHTML = '';
 
     // Sequential, not parallel: the API rate limits and two at once can trip it.
-    const a = await ipcRenderer.invoke('hiscores-lookup', n1);
-    const b = a.ok ? await ipcRenderer.invoke('hiscores-lookup', n2) : null;
+    // Each side has its own server, so one account's 2004 and 2005 progress
+    // can be compared too. The server is named only when the sides differ.
+    const e1 = $('e1').value, e2 = $('e2').value;
+    const a = await ipcRenderer.invoke('hiscores-lookup', n1, e1);
+    const b = a.ok ? await ipcRenderer.invoke('hiscores-lookup', n2, e2) : null;
     $('go').disabled = false;
 
-    if (!a.ok) { setStatus(`${n1}: ${ERRORS[a.error] || a.error}`, true); return; }
-    if (!b.ok) { setStatus(`${n2}: ${ERRORS[b.error] || b.error}`, true); return; }
+    if (!a.ok) { setStatus(`${n1} (${e1}): ${ERRORS[a.error] || a.error}`, true); return; }
+    if (!b.ok) { setStatus(`${n2} (${e2}): ${ERRORS[b.error] || b.error}`, true); return; }
 
-    current = { a: { name: a.name, byType: indexStats(a.stats) },
-                b: { name: b.name, byType: indexStats(b.stats) } };
+    const label = (name, era) => e1 === e2 ? name : `${name} (${era})`;
+    current = { a: { name: label(a.name, e1), byType: indexStats(a.stats) },
+                b: { name: label(b.name, e2), byType: indexStats(b.stats) } };
     setStatus('');
     render();
 }
@@ -225,6 +230,7 @@ function escapeHtml(s) {
 $('go').onclick = compare;
 $('swap').onclick = () => {
     const v = $('p1').value; $('p1').value = $('p2').value; $('p2').value = v;
+    const e = $('e1').value; $('e1').value = $('e2').value; $('e2').value = e;
     if (current) { current = { a: current.b, b: current.a }; render(); }
 };
 [$('p1'), $('p2')].forEach(i => i.addEventListener('keypress', e => { if (e.key === 'Enter') compare(); }));
@@ -241,9 +247,16 @@ ipcRenderer.on('compare-prefill', (event, names) => {
     if (!names) return;
     if (names.p1) $('p1').value = names.p1;
     if (names.p2) $('p2').value = names.p2;
+    if (names.era === '2004' || names.era === '2005') { $('e1').value = names.era; $('e2').value = names.era; eraPrefilled = true; }
     if (names.p1 && names.p2) compare(); else $(names.p1 ? 'p2' : 'p1').focus();
 });
 
 $('results').innerHTML = '<div class="cmp-empty">Compare two accounts skill by skill.<br>' +
     'The arrow points at whoever leads - green when the left player is ahead, red when behind, blue when level.</div>';
 $('p1').focus();
+
+// Both sides start on the server this window plays (a prefill may override).
+ipcRenderer.invoke('get-game-era').then(info => {
+    if (!info || current || eraPrefilled) return;
+    $('e1').value = info.era; $('e2').value = info.era;
+}).catch(() => {});

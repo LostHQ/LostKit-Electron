@@ -247,6 +247,7 @@
         <div class="tab-bar">
             <button class="tab-btn active" onclick="switchTab('screenshots', this)">Screenshots</button>
             <button class="tab-btn" onclick="switchTab('appearance', this)">Appearance</button>
+            <button class="tab-btn" onclick="switchTab('game', this)">Game</button>
             <button class="tab-btn" onclick="switchTab('creators', this)">Creators</button>
             <button class="tab-btn" id="updates-tab-btn" onclick="switchTab('updates', this)">Updates</button>
         </div>
@@ -430,6 +431,44 @@
                 <button type="button" id="add-tool-btn" style="width:100%;margin-top:10px;padding:8px;">+ Add a tool</button>
             </div>
         </div><!-- end tab-appearance -->
+
+        <!-- Game tab: 2004 / 2005 -->
+        <div id="tab-game" class="tab-panel">
+            <div class="folder-section">
+                <div class="section-label">Load on Startup</div>
+                <div style="color:#b8a060;font-size:11px;margin-bottom:12px;line-height:1.5;">
+                    Which Lost City server LostKit opens when it starts. Each server remembers
+                    the last world you played on it. You can switch any time from the World
+                    Switcher's 2004 / 2005 buttons.
+                </div>
+                <div class="setting-row">
+                    <label for="startup-era-select">Open on:</label>
+                    <select id="startup-era-select" style="background:#2a2a2a;border:2px solid #8b6914;border-radius:3px;color:#f0e68c;font-size:12px;padding:4px 8px;cursor:pointer;">
+                        <option value="2005">2005</option>
+                        <option value="2004">2004</option>
+                        <option value="last">The server I played last</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="folder-section" id="play-both-section">
+                <div class="section-label">Play Both at Once</div>
+                <div style="color:#b8a060;font-size:11px;margin-bottom:12px;line-height:1.5;">
+                    Opens the other server in a second LostKit window, with its own tools panel,
+                    tabs and AFK timer. Market and creator alerts and the screenshot hotkey stay
+                    with this main window. The second window uses roughly as much memory again.
+                </div>
+                <button type="button" id="open-other-era-btn" style="width:100%;padding:8px;">Open the other server in a new window</button>
+            </div>
+            <div class="folder-section" id="second-window-note" style="display:none;">
+                <div class="section-label">Second Window</div>
+                <div style="color:#b8a060;font-size:11px;line-height:1.5;">
+                    This is LostKit's second window. It keeps its own world, layout and tabs;
+                    other settings are read from the main window each time it opens, so change
+                    them there to keep them.
+                </div>
+            </div>
+        </div><!-- end tab-game -->
 
         <!-- Creators tab -->
         <div id="tab-creators" class="tab-panel">
@@ -1278,6 +1317,24 @@
         ipcRenderer.send('request-stopwatch-settings');
 
         // Tab switching
+        // ── Game tab (2004 / 2005) ──────────────────────────────────────────
+        (function initGameTab() {
+            const select = document.getElementById('startup-era-select');
+            const btn = document.getElementById('open-other-era-btn');
+            ipcRenderer.invoke('get-startup-era').then(era => { if (era) select.value = era; });
+            select.addEventListener('change', () => ipcRenderer.send('set-startup-era', select.value));
+            const paint = (info) => {
+                if (!info) return;
+                const other = info.era === '2005' ? '2004' : '2005';
+                btn.textContent = `Open ${other} in a new window`;
+                document.getElementById('play-both-section').style.display = info.secondWindow ? 'none' : '';
+                document.getElementById('second-window-note').style.display = info.secondWindow ? '' : 'none';
+            };
+            ipcRenderer.invoke('get-game-era').then(paint);
+            ipcRenderer.on('game-era-changed', (event, info) => paint(info));
+            btn.addEventListener('click', () => ipcRenderer.send('open-other-era-window'));
+        })();
+
         function switchTab(name, btn) {
             document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
             document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));

@@ -55,6 +55,30 @@ function computeSkillProgress(skillType, level, xp) {
     };
 }
 
+// Which server's hiscores to search. Starts on the server this window plays;
+// the toggle switches it, and re-runs the lookup if a name is already showing.
+let hiscoresEra = '2005';
+
+function selectEra(era) {
+    if (era === hiscoresEra) return;
+    hiscoresEra = era;
+    paintEraSelector();
+    const shown = document.getElementById('playerStats').style.display !== 'none';
+    if (shown && document.getElementById('playerName').value.trim()) lookupPlayer();
+}
+
+function paintEraSelector() {
+    ['2004', '2005'].forEach(era => {
+        const btn = document.getElementById('era-' + era);
+        if (btn) btn.classList.toggle('active', era === hiscoresEra);
+    });
+}
+
+ipcRenderer.invoke('get-game-era').then(info => {
+    if (info) hiscoresEra = info.era;
+    paintEraSelector();
+}).catch(paintEraSelector);
+
 async function lookupPlayer() {
     const playerName = document.getElementById('playerName').value.trim();
     if (!playerName) {
@@ -70,12 +94,14 @@ async function lookupPlayer() {
     // limiter and one set of error messages. Fetching straight from here used
     // to report every failure as "player not found" - including a rate limit,
     // which is a wait-and-retry, not a missing player.
-    const res = await ipcRenderer.invoke('hiscores-lookup', playerName);
+    const res = await ipcRenderer.invoke('hiscores-lookup', playerName, hiscoresEra);
     document.getElementById('loading').style.display = 'none';
 
     if (!res.ok) {
         const err = document.getElementById('error');
-        err.textContent = HISCORES_ERRORS[res.error] || 'Could not look that player up.';
+        err.textContent = res.error === 'notfound'
+            ? `No ${hiscoresEra} hiscores entry for that name.`
+            : (HISCORES_ERRORS[res.error] || 'Could not look that player up.');
         err.style.display = 'block';
         return;
     }
@@ -152,5 +178,5 @@ function goBack() {
 // lookup you were doing becomes the left-hand side of the comparison.
 function openCompare() {
     const typed = (document.getElementById('playerName') || {}).value || '';
-    ipcRenderer.send('open-compare-window', { p1: typed.trim(), p2: '' });
+    ipcRenderer.send('open-compare-window', { p1: typed.trim(), p2: '', era: hiscoresEra });
 }

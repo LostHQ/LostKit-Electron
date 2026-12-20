@@ -13,6 +13,11 @@
             <img src="../assets/refresh.png" class="nav-icon">
             <span>Refresh</span>
         </div>
+        <div class="world-type-selector era-selector" title="Which server's worlds to show">
+            <button id="era-2004" class="type-btn era-btn" onclick="selectEra('2004')">2004</button>
+            <button id="era-2005" class="type-btn era-btn" onclick="selectEra('2005')">2005</button>
+        </div>
+        <div id="era-note" class="era-note" style="display: none;"></div>
         <div class="world-type-selector">
             <button id="free-btn" class="type-btn" onclick="selectWorldType('free')">Free</button>
             <button id="members-btn" class="type-btn active" onclick="selectWorldType('members')">Members</button>

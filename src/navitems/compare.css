@@ -37,6 +37,19 @@
     outline: none;
 }
 
+.cmp-era {
+    padding: 5px 4px;
+    background: #2a2a2a;
+    border: 1px solid #5a4510;
+    border-radius: 3px;
+    color: #f0e68c;
+    font-family: inherit;
+    font-size: 13px;
+    outline: none;
+    cursor: pointer;
+}
+.cmp-era:focus { border-color: #c8941c; }
+
 .cmp-input:focus { border-color: #c8941c; background: #333; }
 .cmp-input::placeholder { color: #8a7a4a; }
 
